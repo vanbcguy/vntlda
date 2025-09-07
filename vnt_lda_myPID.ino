@@ -32,6 +32,9 @@ const unsigned char versionString[] PROGMEM  = "DMN-Vanbcguy Boost Ctrl v3.2.3";
 
 #define PIN_LCD 8
 
+// POP_OFF Pin
+#define PIN_POP_OFF 10
+
 #define LCD_BAUD_RATE 115200
 
 // Pins for the EGT MAX31855
@@ -42,6 +45,19 @@ const unsigned char versionString[] PROGMEM  = "DMN-Vanbcguy Boost Ctrl v3.2.3";
 ResponsiveAnalogRead map_read(PIN_MAP, false);  // no sleep on the MAP read; need the resolution
 ResponsiveAnalogRead tps_read(PIN_TPS, true);
 ResponsiveAnalogRead rpm_read(0, true);
+
+// POP_OFF Configuration
+#define POP_OFF_ACTIVATION_TPS 800  // TPS must exceed this value to arm pop-off
+#define POP_OFF_RELEASE_TPS 400     // TPS must be released below this value to activate pop-off
+#define POP_OFF_RELEASE_TIME 1000   // maximum time (ms) to release TPS
+#define POP_OFF_BLOW_TIME 300       // pop-off length (ms)
+#define POP_OFF_MIN_BOOST 100       // minimum MAP value at which pop-off is permitted
+
+// POP_OFF Variables
+bool popOffArmed = false;
+unsigned long tpsReleaseStartTime = 0;
+unsigned long popOffStartTime = 0;
+bool popOffBlowing = false;
 
 // Set up the LCD pin
 SoftwareSerial lcd = SoftwareSerial(0, PIN_LCD);
@@ -506,6 +522,10 @@ void setup() {
 
   digitalWrite(PIN_TPS, LOW); // safety unconnected TPS
   digitalWrite(PIN_MAP, HIGH); // safety unconnected MAP
+
+  // POP_OFF Pin
+  pinMode(PIN_POP_OFF, OUTPUT);
+  digitalWrite(PIN_POP_OFF, LOW);
 
   // clear screen
   lcd.write(0xFE);
@@ -1189,9 +1209,18 @@ unsigned int execTimeRead = 0;
 unsigned int execTimeAct = 0;
 unsigned int execTimeLcd = 0;
 
+// streaming data's values
 void pageDataLogger(char key) {
   Serial.print(toKpaMAP(controls.mapCorrected), DEC);
   Serial.print(F(","));
+										   
+					   
+										  
+						 
+										   
+					   
+									  
+						 
   Serial.print(toKpaMAP(controls.vntTargetPressure), DEC);
   Serial.print(F(","));
   Serial.print(controls.vntPositionRemapped, DEC);
@@ -1894,12 +1923,10 @@ void displayPage(char page, char data) {
     case 3:
       pageMapEditor(0, data);
       visualizeActuator(28);
-
       break;
     case 4:
       pageMapEditor(1, data);
       visualizeActuator(28);
-
       break;
     case 5:
       pageMapEditor(2, data);
@@ -1937,6 +1964,34 @@ unsigned long mapLoop = 0;
 
 
 void loop() {
+
+//POP-OFF Loop
+  if (popOffBlowing) {
+    if (millis() - popOffStartTime >= POP_OFF_BLOW_TIME) {
+      digitalWrite(PIN_POP_OFF, LOW);
+      popOffBlowing = false;
+    }
+  } else {
+    if (tps_read.getValue() > POP_OFF_ACTIVATION_TPS) {
+      popOffArmed = true;
+      tpsReleaseStartTime = 0;
+    }
+
+    if (popOffArmed && tps_read.getValue() < POP_OFF_ACTIVATION_TPS && tpsReleaseStartTime == 0) {
+      tpsReleaseStartTime = millis();
+    }
+
+    bool tpsIsReleased = (tps_read.getValue() < POP_OFF_RELEASE_TPS);
+    bool releaseIsFast = (tpsReleaseStartTime != 0 && (millis() - tpsReleaseStartTime < POP_OFF_RELEASE_TIME));
+    bool turboHasBoost = (map_read.getValue() > POP_OFF_MIN_BOOST);
+
+    if (popOffArmed && tpsIsReleased && releaseIsFast && turboHasBoost) {
+      digitalWrite(PIN_POP_OFF, HIGH);
+      popOffBlowing = true;
+      popOffArmed = false;
+      popOffStartTime = millis();
+    }
+  }
 
   if ((millis() - mapLoop) >= MAP_DELAY) {
     readValuesMap();  // Read every loop; we're calculating an average to clean up noise.
@@ -2029,17 +2084,3 @@ void loop() {
     execTimeLcd = displayLoop - execTimeLcd;
   }
 }
-
-
-
-
-
-
-
-
-
-
-
-
-
-
